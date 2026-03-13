@@ -3,8 +3,16 @@ import { IANAZone, Settings } from 'luxon';
 import { extend, extendOptional } from '../extensions/extend';
 import { extendedFunctions } from '../extensions/function-extensions';
 
-import { __sanitize } from './safe-globals';
+import { __sanitize, createSafeErrorSubclass } from './safe-globals';
 import { createDeepLazyProxy } from './lazy-proxy';
+
+// Pre-create safe error subclass wrappers (reused across evaluations)
+const SafeTypeError = createSafeErrorSubclass(TypeError);
+const SafeSyntaxError = createSafeErrorSubclass(SyntaxError);
+const SafeEvalError = createSafeErrorSubclass(EvalError);
+const SafeRangeError = createSafeErrorSubclass(RangeError);
+const SafeReferenceError = createSafeErrorSubclass(ReferenceError);
+const SafeURIError = createSafeErrorSubclass(URIError);
 
 // ============================================================================
 // Reset Function for Data Proxies
@@ -145,5 +153,81 @@ export function resetDataProxies(timezone?: string): void {
 	(globalThis.__data as any).extend = extend;
 	(globalThis.__data as any).extendOptional = extendOptional;
 
+	// Wire builtins so tournament's VariablePolyfill resolves them from __data
+	initializeBuiltins(globalThis.__data as Record<string, unknown>);
+
 	// TODO: Add other function properties as needed ($item, $vars, etc.)
+}
+
+// Matches initializeGlobalContext() lines 262-318 in packages/workflow/src/expression.ts
+const DENYLISTED_GLOBALS = [
+	'document',
+	'global',
+	'window',
+	'Window',
+	'globalThis',
+	'self',
+	'alert',
+	'prompt',
+	'confirm',
+	'eval',
+	'uneval',
+	'setTimeout',
+	'setInterval',
+	'setImmediate',
+	'clearImmediate',
+	'queueMicrotask',
+	'Function',
+	'require',
+	'module',
+	'Buffer',
+	'__dirname',
+	'__filename',
+	'fetch',
+	'XMLHttpRequest',
+	'Promise',
+	'Generator',
+	'GeneratorFunction',
+	'AsyncFunction',
+	'AsyncGenerator',
+	'AsyncGeneratorFunction',
+	'WebAssembly',
+	'Reflect',
+	'Proxy',
+	'escape',
+	'unescape',
+] as const;
+
+/**
+ * Wire builtins onto __data so tournament's VariablePolyfill resolves them.
+ *
+ * Tournament transforms `Object` → `("Object" in this ? this : window).Object`.
+ * `this` = __data. Without these entries on __data, builtins fall through to
+ * `window` which doesn't exist in the isolate, causing a ReferenceError.
+ *
+ * Mirrors Expression.initializeGlobalContext() in packages/workflow/src/expression.ts.
+ */
+function initializeBuiltins(data: Record<string, unknown>): void {
+	// ── Denylist: dangerous globals → empty objects ──
+	for (const key of DENYLISTED_GLOBALS) {
+		data[key] = {};
+	}
+	data.__lookupGetter__ = undefined;
+	data.__lookupSetter__ = undefined;
+	data.__defineGetter__ = undefined;
+	data.__defineSetter__ = undefined;
+
+	// ── Allowlist: safe versions of builtins ──
+
+	// Object — use SafeObject wrapper from the runtime bundle
+	data.Object = globalThis.SafeObject;
+
+	// Error types — use SafeError and safe subclass wrappers
+	data.Error = globalThis.SafeError;
+	data.TypeError = SafeTypeError;
+	data.SyntaxError = SafeSyntaxError;
+	data.EvalError = SafeEvalError;
+	data.RangeError = SafeRangeError;
+	data.ReferenceError = SafeReferenceError;
+	data.URIError = SafeURIError;
 }
